@@ -1887,3 +1887,177 @@ body {
         rgba(99, 102, 241, 0.11)
     );
 }
+
+/* ==========================================
+   ZORVEXA AI — GEMINI LIVE VOICE INTERFACE
+========================================== */
+
+.voice-mode-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 99999;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    background: rgba(8, 8, 15, 0.97);
+    backdrop-filter: blur(22px);
+    -webkit-backdrop-filter: blur(22px);
+}
+
+.voice-mode-panel {
+    position: relative;
+    width: min(100%, 520px);
+    min-height: 480px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 55px 24px 40px;
+    color: #ffffff;
+    text-align: center;
+    border: 1px solid rgba(255,255,255,0.12);
+    border-radius: 30px;
+    background: linear-gradient(
+        145deg,
+        rgba(35, 27, 59, 0.96),
+        rgba(13, 13, 25, 0.98)
+    );
+    box-shadow: 0 25px 100px rgba(0,0,0,0.55);
+}
+
+.voice-close-button {
+    position: absolute;
+    top: 18px;
+    right: 18px;
+    width: 42px;
+    height: 42px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border: none !important;
+    border-radius: 50%;
+    background: #000000 !important;
+    color: #ffffff !important;
+    font-size: 23px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: transform 0.2s ease, background 0.2s ease;
+}
+
+.voice-close-button:hover {
+    background: #292929 !important;
+    transform: scale(1.08);
+}
+
+.voice-mode-brand {
+    margin-bottom: 35px;
+    color: #c9b5ff;
+    font-size: 13px;
+    font-weight: 800;
+    letter-spacing: 4px;
+}
+
+.voice-orb {
+    position: relative;
+    width: 170px;
+    height: 170px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 50%;
+    background:
+        radial-gradient(circle at 30% 25%, #ffffff, transparent 12%),
+        radial-gradient(circle at 65% 30%, #d9b8ff, transparent 40%),
+        radial-gradient(circle at 35% 70%, #e6a3ff, transparent 45%),
+        linear-gradient(135deg, #9872ff, #5e35d4, #c36be7);
+    box-shadow:
+        0 0 35px rgba(153, 106, 255, 0.6),
+        0 0 90px rgba(125, 73, 255, 0.28);
+    animation: voiceOrbFloat 3s ease-in-out infinite;
+}
+
+.voice-orb-inner {
+    width: 72%;
+    height: 72%;
+    border: 1px solid rgba(255,255,255,0.45);
+    border-radius: 50%;
+    background: radial-gradient(
+        circle at 35% 30%,
+        rgba(255,255,255,0.38),
+        rgba(255,255,255,0.04) 65%
+    );
+    box-shadow: inset 0 0 25px rgba(255,255,255,0.18);
+}
+
+.voice-orb.voice-active {
+    animation: voiceOrbListening 1.8s ease-in-out infinite;
+}
+
+.voice-mode-panel h2 {
+    margin: 32px 0 8px;
+    color: #ffffff;
+    font-size: 29px;
+    font-weight: 800;
+}
+
+#voiceModeStatus {
+    min-height: 25px;
+    margin: 8px 0;
+    color: #d7caff;
+    font-size: 15px;
+    line-height: 1.5;
+}
+
+.voice-mode-caption {
+    margin-top: 20px;
+    color: rgba(255,255,255,0.55);
+    font-size: 13px;
+}
+
+@keyframes voiceOrbFloat {
+    0%, 100% {
+        transform: translateY(0) scale(1);
+    }
+    50% {
+        transform: translateY(-9px) scale(1.035);
+    }
+}
+
+@keyframes voiceOrbListening {
+    0%, 100% {
+        transform: scale(1);
+        box-shadow:
+            0 0 35px rgba(153, 106, 255, 0.6),
+            0 0 90px rgba(125, 73, 255, 0.28);
+    }
+    50% {
+        transform: scale(1.09);
+        box-shadow:
+            0 0 55px rgba(153, 106, 255, 0.9),
+            0 0 120px rgba(125, 73, 255, 0.45);
+    }
+}
+
+@media (max-width: 600px) {
+    .voice-mode-panel {
+        min-height: 420px;
+        border-radius: 24px;
+    }
+
+    .voice-orb {
+        width: 145px;
+        height: 145px;
+    }
+
+    .voice-mode-panel h2 {
+        font-size: 25px;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .voice-orb,
+    .voice-orb.voice-active {
+        animation: none;
+    }
+}

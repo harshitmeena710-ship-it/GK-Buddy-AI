@@ -1,3 +1,6 @@
+const http = require("node:http");
+const crypto = require("node:crypto");
+const WebSocket = require("ws");
 const express = require("express");
 const { createClient } = require("@supabase/supabase-js");
 const Replicate = require("replicate");
@@ -7,6 +10,13 @@ const { tavily } = require("@tavily/core");
 require("dotenv").config();
 const googleAI = new GoogleGenAI({
     apiKey: process.env.GEMINI_API_KEY
+});
+// Separate client for Gemini Live ephemeral tokens
+const liveTokenAI = new GoogleGenAI({
+    apiKey: process.env.GEMINI_API_KEY,
+    httpOptions: {
+        apiVersion: "v1alpha"
+    }
 });
 const tavilyClient = tavily({
     apiKey: process.env.TAVILY_API_KEY
@@ -247,68 +257,47 @@ app.get("/api/chats", requireAuth, async (req, res) => {
 });
 // Delete one conversation
 
- // REAL-TIME VOICE SESSION
+ 
+
+// REAL-TIME GEMINI LIVE VOICE SESSION
+
+const voiceTickets = new Map();
 const voiceSessionRequests = new Map();
 
-app.post("/api/voice-session", allowGuestOrAuth, async (req, res) => {
-    try {
-        // Basic per-session-request rate limit.
-        const identity = req.user?.id || req.ip;
-        const now = Date.now();
-        const previous = voiceSessionRequests.get(identity);
+app.post("/api/voice-ticket", allowGuestOrAuth, (req, res) => {
+    const identity = req.user?.id || req.ip;
+    const now = Date.now();
 
-        if (previous && now - previous < 30_000) {
-            return res.status(429).json({
-                error: "Please wait 30 seconds before starting another voice session."
-            });
-        }
+    const previous = voiceSessionRequests.get(identity);
 
-        voiceSessionRequests.set(identity, now);
-
-        // Keep the map bounded.
-        if (voiceSessionRequests.size > 5000) {
-            for (const [key, time] of voiceSessionRequests) {
-                if (now - time > 10 * 60 * 1000) {
-                    voiceSessionRequests.delete(key);
-                }
-            }
-        }
-
-        const session = await openaiClient.realtime.clientSecrets.create({
-            expires_after: {
-                anchor: "created_at",
-                seconds: 600
-            },
-            session: {
-                type: "realtime",
-                model: "gpt-realtime",
-                instructions:
-                    "You are Zorvexa AI, a friendly, helpful voice assistant. " +
-                    "Speak naturally and conversationally. Understand and respond in English or Hindi, " +
-                    "matching the language the user speaks. Keep spoken answers clear and reasonably concise. " +
-                    "Allow the user to interrupt you naturally. Do not claim to be human.",
-                audio: {
-                    output: {
-                        voice: "marin"
-                    }
-                }
-            }
-        });
-
-        return res.json({
-            value: session.value,
-            expires_at: session.expires_at
-        });
-    } catch (error) {
-        console.error(
-            "Voice session creation failed:",
-            error.status || error.message
-        );
-
-        return res.status(500).json({
-            error: "Could not start voice mode. Please try again."
+    if (previous && now - previous < 5_000) {
+        return res.status(429).json({
+            error: "Please wait 5 seconds before starting another voice session."
         });
     }
+
+    if (!process.env.GEMINI_API_KEY) {
+        return res.status(500).json({
+            error: "Gemini API key is not configured."
+        });
+    }
+
+    voiceSessionRequests.set(identity, now);
+
+    const ticket = crypto.randomBytes(32).toString("hex");
+
+    voiceTickets.set(ticket, {
+        identity,
+        expires: now + 60_000
+    });
+
+    for (const [key, value] of voiceTickets) {
+        if (value.expires < now) {
+            voiceTickets.delete(key);
+        }
+    }
+
+    return res.json({ ticket });
 });
 
 // NORMAL AI CHAT
@@ -1148,8 +1137,166 @@ app.get("/api/download-video", requireAuth, async (req, res) => {
     }
 });
 
+
+const server = http.createServer(app);
+
+const voiceWSS = new WebSocket.Server({
+    noServer: true,
+    maxPayload: 1024 * 1024
+});
+
+server.on("upgrade", (request, socket, head) => {
+    let url;
+
+    try {
+        url = new URL(request.url, "http://localhost");
+    } catch {
+        socket.destroy();
+        return;
+    }
+
+    if (url.pathname !== "/api/voice-live") {
+        socket.destroy();
+        return;
+    }
+
+    const ticket = url.searchParams.get("ticket");
+    const ticketData = ticket ? voiceTickets.get(ticket) : null;
+
+    if (!ticketData || ticketData.expires < Date.now()) {
+        if (ticket) voiceTickets.delete(ticket);
+        socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
+        socket.destroy();
+        return;
+    }
+
+    // A ticket can only be used once.
+    voiceTickets.delete(ticket);
+
+    voiceWSS.handleUpgrade(request, socket, head, (browserWS) => {
+        voiceWSS.emit("connection", browserWS, request);
+    });
+});
+
+voiceWSS.on("connection", (browserWS) => {
+    const apiKey = process.env.GEMINI_API_KEY;
+
+    const upstreamURL =
+        "wss://generativelanguage.googleapis.com/ws/" +
+        "google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent" +
+        "?key=" + encodeURIComponent(apiKey);
+
+    const geminiWS = new WebSocket(upstreamURL);
+geminiWS.on("open", () => {
+    console.log("Gemini Live: upstream WebSocket connected.");
+});
+
+geminiWS.on("unexpected-response", (request, response) => {
+    console.error(
+        "Gemini Live HTTP rejection:",
+        response.statusCode,
+        response.statusMessage
+    );
+});
+
+geminiWS.on("close", (code, reason) => {
+    console.error(
+        "Gemini Live closed:",
+        code,
+        reason.toString()
+    );
+});
+    let setupSent = false;
+
+    geminiWS.on("open", () => {
+        geminiWS.send(JSON.stringify({
+            setup: {
+                model: "models/gemini-4-live",
+                generationConfig: {
+                    responseModalities: ["AUDIO"],
+                    speechConfig: {
+                        voiceConfig: {
+                            prebuiltVoiceConfig: {
+                                voiceName: "Fola"
+                            }
+                        }
+                    }
+                },
+                systemInstruction: {
+                    parts: [{
+                        text:
+                            "You are Zorvexa AI, a friendly and helpful voice assistant. " +
+                            "Speak naturally. Understand Hindi and English and reply " +
+                            "in the language used by the user. Keep answers clear " +
+                            "and conversational. Allow natural interruptions. " +
+                            "Never claim to be human."
+                    }]
+                }
+            }
+        }));
+
+        setupSent = true;
+    });
+
+    browserWS.on("message", (data, isBinary) => {
+        if (
+            geminiWS.readyState === WebSocket.OPEN &&
+            setupSent
+        ) {
+            geminiWS.send(data, { binary: isBinary });
+        }
+    });
+
+    geminiWS.on("message", (data, isBinary) => {
+    try {
+        const message = JSON.parse(data.toString());
+
+        if (message.error) {
+            console.error(
+                "Gemini Live API error:",
+                JSON.stringify(message.error)
+            );
+        }
+
+        if (message.setupComplete) {
+            console.log("Gemini Live setup completed successfully.");
+        }
+    } catch (error) {
+        console.error("Gemini Live message parsing error:", error.message);
+    }
+
+    if (browserWS.readyState === WebSocket.OPEN) {
+        browserWS.send(data, { binary: isBinary });
+    }
+});
+
+    const closeBoth = () => {
+        if (
+            geminiWS.readyState === WebSocket.OPEN ||
+            geminiWS.readyState === WebSocket.CONNECTING
+        ) {
+            geminiWS.close();
+        }
+
+        if (
+            browserWS.readyState === WebSocket.OPEN ||
+            browserWS.readyState === WebSocket.CONNECTING
+        ) {
+            browserWS.close();
+        }
+    };
+
+    browserWS.on("close", closeBoth);
+    browserWS.on("error", closeBoth);
+    geminiWS.on("close", closeBoth);
+    geminiWS.on("error", (error) => {
+        console.error("Gemini Live WebSocket error:", error.message);
+        closeBoth();
+    });
+});
+
 const port = process.env.PORT || 3000;
 
-app.listen(port, "0.0.0.0", () => {
+server.listen(port, "0.0.0.0", () => {
     console.log(`Zorvexa AI is running on port ${port}`);
 });

@@ -1482,26 +1482,130 @@ function toggleVoiceInput() {
     voiceRecognition.start();
 }
 
-let realtimePeerConnection = null;
-let realtimeDataChannel = null;
-let realtimeAudioElement = null;
-let realtimeVoiceActive = false;
 
+/* ==========================================
+   ZORVEXA AI — GEMINI LIVE VOICE MODE
+========================================== */
+
+let realtimeSocket = null;
+let realtimeVoiceActive = false;
+let realtimeSetupReady = false;
+
+let realtimeMicrophoneStream = null;
+let realtimeAudioContext = null;
+let realtimeMicrophoneSource = null;
+let realtimeAudioProcessor = null;
+let realtimeMuteGain = null;
+
+let realtimePlaybackTime = 0;
+let realtimeAudioNodes = new Set();
+
+let realtimeSetupResolver = null;
+let realtimeSetupRejecter = null;
+
+
+// Show or hide the Voice Mode interface
+function showVoiceMode(show) {
+    const overlay = document.getElementById("voiceModeOverlay");
+
+    if (!overlay) return;
+
+    overlay.style.display = show ? "flex" : "none";
+    overlay.setAttribute("aria-hidden", String(!show));
+}
+
+
+// Update the Voice Mode status
+function updateVoiceModeStatus(message) {
+    const status = document.getElementById("voiceModeStatus");
+
+    if (status) {
+        status.textContent = message;
+    }
+}
+
+
+// Start or stop Voice Mode
 async function toggleRealtimeVoice() {
-    if (realtimeVoiceActive) {
+    if (realtimeVoiceActive || realtimeSocket) {
         stopRealtimeVoice();
         return;
     }
 
+    await startRealtimeVoice();
+}
+
+
+// Start Gemini Live
+async function startRealtimeVoice() {
     const button = document.getElementById("voiceModeButton");
+// Unlock audio immediately from the Voice Mode button tap.
+const AudioContextClass =
+    window.AudioContext || window.webkitAudioContext;
 
+if (!realtimeAudioContext && AudioContextClass) {
+    realtimeAudioContext = new AudioContextClass();
+}
+
+if (realtimeAudioContext) {
+    realtimeAudioContext.resume().catch(console.error);
+}
     try {
-        button.disabled = true;
-        button.textContent = "Connecting...";
+        if (button) {
+            button.disabled = true;
+            button.textContent = "Connecting...";
+        }
 
-        // Ask our server for a short-lived voice credential.
-        const sessionResponse = await authenticatedFetch(
-            "/api/voice-session",
+        showVoiceMode(true);
+        updateVoiceModeStatus("Requesting microphone access...");
+
+        if (
+            !navigator.mediaDevices ||
+            typeof navigator.mediaDevices.getUserMedia !== "function"
+        ) {
+            throw new Error(
+                "Microphone access requires HTTPS and microphone permission."
+            );
+        }
+
+       
+        // Request microphone access first with mobile-friendly settings.
+        try {
+            realtimeMicrophoneStream =
+                await navigator.mediaDevices.getUserMedia({
+                    audio: true,
+                    video: false
+                });
+        } catch (micError) {
+            console.error("Microphone access error:", micError);
+
+            if (
+                micError.name === "NotReadableError" ||
+                micError.name === "TrackStartError"
+            ) {
+                throw new Error(
+                    "Microphone is busy or unavailable. Close other apps using the microphone and try again."
+                );
+            }
+
+            if (micError.name === "NotAllowedError") {
+                throw new Error(
+                    "Please allow microphone access in your browser settings."
+                );
+            }
+
+            if (micError.name === "NotFoundError") {
+                throw new Error(
+                    "No microphone was detected on your device."
+                );
+            }
+
+            throw micError;
+        }
+
+        // Get a short-lived ticket from our server.
+        const ticketResponse = await authenticatedFetch(
+            "/api/voice-ticket",
             {
                 method: "POST",
                 headers: {
@@ -1511,129 +1615,423 @@ async function toggleRealtimeVoice() {
             }
         );
 
-        const sessionData = await sessionResponse.json();
+        const ticketData = await ticketResponse.json();
 
-        if (!sessionResponse.ok || !sessionData.value) {
+        if (!ticketResponse.ok || !ticketData.ticket) {
             throw new Error(
-                sessionData.error || "Could not create voice session."
+                ticketData.error || "Could not create Gemini Live ticket."
             );
         }
 
-        // Request microphone access.
-        if (
-    !navigator.mediaDevices ||
-    typeof navigator.mediaDevices.getUserMedia !== "function"
-) {
-    throw new Error(
-        "Microphone access requires HTTPS on mobile. Open ZORVEXA AI using a secure HTTPS connection and allow microphone access."
-    );
-}
 
-const microphoneStream =
-    await navigator.mediaDevices.getUserMedia({ audio: true });
+        updateVoiceModeStatus("Connecting to Gemini Live...");
 
-        realtimePeerConnection = new RTCPeerConnection();
+        // Create the browser WebSocket connection.
+        const protocol =
+            window.location.protocol === "https:" ? "wss:" : "ws:";
 
-        realtimeAudioElement = document.createElement("audio");
-        realtimeAudioElement.autoplay = true;
-        realtimeAudioElement.playsInline = true;
-        document.body.appendChild(realtimeAudioElement);
+        const socketURL =
+            protocol + "//" + window.location.host +
+            "/api/voice-live?ticket=" +
+            encodeURIComponent(ticketData.ticket);
 
-        realtimePeerConnection.ontrack = (event) => {
-            realtimeAudioElement.srcObject = event.streams[0];
-            realtimeAudioElement.play().catch(console.error);
-        };
+        realtimeSocket = new WebSocket(socketURL);
 
-        microphoneStream.getTracks().forEach(track => {
-            realtimePeerConnection.addTrack(track, microphoneStream);
+        // Wait until Gemini confirms setup.
+        await new Promise((resolve, reject) => {
+            realtimeSetupResolver = resolve;
+            realtimeSetupRejecter = reject;
+
+            const setupTimeout = setTimeout(() => {
+                reject(new Error("Gemini Live connection timed out."));
+            }, 20000);
+
+            realtimeSocket.onopen = () => {
+                console.log("Gemini Live WebSocket connected.");
+            };
+
+           
+realtimeSocket.onmessage = async (event) => {
+    let message;
+
+    try {
+        let rawData;
+
+        if (event.data instanceof Blob) {
+            rawData = await event.data.text();
+        } else if (typeof event.data === "string") {
+            rawData = event.data;
+        } else if (event.data instanceof ArrayBuffer) {
+            rawData = new TextDecoder().decode(event.data);
+        } else {
+            console.error("Unsupported Gemini message format:", event.data);
+            return;
+        }
+
+        console.log("GEMINI RAW RESPONSE:", rawData);
+        message = JSON.parse(rawData);
+
+    } catch (error) {
+        console.error("Invalid Gemini message:", error);
+        return;
+    }
+
+    if (message.setupComplete) {
+        clearTimeout(setupTimeout);
+
+        realtimeSetupReady = true;
+        realtimeVoiceActive = true;
+
+        realtimeSetupResolver = null;
+        realtimeSetupRejecter = null;
+
+        startRealtimeMicrophone().catch(error => {
+            console.error("Microphone audio processing error:", error);
+            updateVoiceModeStatus("Microphone audio could not start.");
         });
 
-        realtimeDataChannel =
-            realtimePeerConnection.createDataChannel("oai-events");
+        updateVoiceModeStatus("Listening... Speak naturally.");
 
-        realtimeDataChannel.onopen = () => {
-            realtimeVoiceActive = true;
+        if (button) {
             button.disabled = false;
             button.textContent = "⏹ End Voice";
-            button.title = "End Voice Mode";
-        };
-
-        realtimeDataChannel.onmessage = (event) => {
-            const message = JSON.parse(event.data);
-
-            if (message.type === "error") {
-                console.error("Realtime voice error:", message.error);
-            }
-        };
-
-        const offer = await realtimePeerConnection.createOffer();
-        await realtimePeerConnection.setLocalDescription(offer);
-
-        const realtimeResponse = await fetch(
-            "https://api.openai.com/v1/realtime/calls",
-            {
-                method: "POST",
-                headers: {
-                    "Authorization": `Bearer ${sessionData.value}`,
-                    "Content-Type": "application/sdp"
-                },
-                body: offer.sdp
-            }
-        );
-
-        if (!realtimeResponse.ok) {
-            throw new Error(
-                "Realtime connection failed: HTTP " +
-                realtimeResponse.status
-            );
         }
 
-        const answerSdp = await realtimeResponse.text();
+        const orb = document.getElementById("voiceOrb");
 
-        await realtimePeerConnection.setRemoteDescription({
-            type: "answer",
-            sdp: answerSdp
+        if (orb) orb.classList.add("voice-active");
+
+        resolve();
+        return;
+    }
+
+    handleGeminiLiveMessage(message);
+};
+
+            realtimeSocket.onerror = () => {
+                clearTimeout(setupTimeout);
+
+                reject(
+                    new Error("Gemini Live WebSocket connection failed.")
+                );
+            };
+
+            realtimeSocket.onclose = () => {
+                clearTimeout(setupTimeout);
+
+                if (realtimeSetupRejecter) {
+                    realtimeSetupRejecter(
+                        new Error("Gemini Live connection closed.")
+                    );
+                }
+
+                if (realtimeVoiceActive) {
+                    stopRealtimeVoice();
+                }
+            };
         });
 
     } catch (error) {
-        console.error("Voice mode error:", error);
-        alert("Could not start Voice Mode: " + error.message);
-        stopRealtimeVoice();
-    } finally {
-        button.disabled = false;
+        console.error("Gemini Live voice error:", error);
 
-        if (!realtimeVoiceActive) {
-            button.textContent = "🎙️ Voice Mode";
+        stopRealtimeVoice();
+
+        alert("Could not start Voice Mode: " + error.message);
+
+    } finally {
+        if (button) {
+            button.disabled = false;
+
+            if (!realtimeVoiceActive) {
+                button.textContent = "🎙️ Voice Mode";
+            }
         }
     }
 }
 
-function stopRealtimeVoice() {
-    if (realtimeDataChannel) {
-        realtimeDataChannel.close();
-        realtimeDataChannel = null;
+
+// Convert microphone audio to 16 kHz PCM and send it to Gemini.
+async function startRealtimeMicrophone() {
+    if (!realtimeMicrophoneStream || !realtimeSocket) return;
+
+    if (!realtimeAudioContext) {
+    const AudioContextClass =
+        window.AudioContext || window.webkitAudioContext;
+
+    realtimeAudioContext = new AudioContextClass();
+}
+
+if (realtimeAudioContext.state !== "running") {
+    await realtimeAudioContext.resume();
+}
+
+    realtimeMicrophoneSource =
+        realtimeAudioContext.createMediaStreamSource(
+            realtimeMicrophoneStream
+        );
+
+    realtimeAudioProcessor =
+        realtimeAudioContext.createScriptProcessor(
+            4096,
+            1,
+            1
+        );
+
+    realtimeMuteGain = realtimeAudioContext.createGain();
+    realtimeMuteGain.gain.value = 0;
+
+    realtimeMicrophoneSource.connect(realtimeAudioProcessor);
+
+    realtimeAudioProcessor.connect(realtimeMuteGain);
+    realtimeMuteGain.connect(realtimeAudioContext.destination);
+
+    realtimeAudioProcessor.onaudioprocess = (event) => {
+        if (
+            !realtimeVoiceActive ||
+            !realtimeSetupReady ||
+            !realtimeSocket ||
+            realtimeSocket.readyState !== WebSocket.OPEN
+        ) {
+            return;
+        }
+
+        const input = event.inputBuffer.getChannelData(0);
+        const inputRate = realtimeAudioContext.sampleRate;
+        const outputRate = 16000;
+
+        const ratio = inputRate / outputRate;
+        const outputLength = Math.floor(input.length / ratio);
+
+        const pcmData = new Int16Array(outputLength);
+
+        for (let i = 0; i < outputLength; i++) {
+            const position = i * ratio;
+            const index = Math.floor(position);
+            const fraction = position - index;
+
+            const sample =
+                input[index] * (1 - fraction) +
+                (input[index + 1] || 0) * fraction;
+
+            const clamped = Math.max(-1, Math.min(1, sample));
+
+            pcmData[i] =
+                clamped < 0
+                    ? clamped * 32768
+                    : clamped * 32767;
+        }
+
+        const bytes = new Uint8Array(pcmData.buffer);
+
+        let binary = "";
+
+        for (let i = 0; i < bytes.length; i++) {
+            binary += String.fromCharCode(bytes[i]);
+        }
+
+        const base64Audio = btoa(binary);
+
+        realtimeSocket.send(JSON.stringify({
+            realtimeInput: {
+                audio: {
+                    mimeType: "audio/pcm;rate=16000",
+                    data: base64Audio
+                }
+            }
+        }));
+    };
+}
+
+
+// Handle Gemini responses.
+
+function handleGeminiLiveMessage(message) {
+    console.log("GEMINI LIVE RESPONSE:", message);
+
+    if (message.error) {
+        console.error("GEMINI LIVE ERROR:", message.error);
+        updateVoiceModeStatus(
+            "Gemini error: " +
+            (message.error.message || "Unknown error")
+        );
+        return;
     }
 
-    if (realtimePeerConnection) {
-        realtimePeerConnection.getSenders().forEach(sender => {
-            if (sender.track) {
-                sender.track.stop();
-            }
+    const serverContent = message.serverContent;
+
+    if (!serverContent) {
+        console.log("No serverContent in Gemini response.");
+        return;
+    }
+
+    if (serverContent.interrupted) {
+        stopGeminiPlayback();
+        updateVoiceModeStatus("Listening...");
+    }
+
+    if (serverContent.inputTranscription?.text) {
+        console.log("USER SAID:", serverContent.inputTranscription.text);
+        updateVoiceModeStatus(
+            "You: " + serverContent.inputTranscription.text
+        );
+    }
+
+    if (serverContent.outputTranscription?.text) {
+        console.log("GEMINI SAID:", serverContent.outputTranscription.text);
+        updateVoiceModeStatus(
+            "Zorvexa: " + serverContent.outputTranscription.text
+        );
+    }
+
+    const parts = serverContent.modelTurn?.parts || [];
+
+    for (const part of parts) {
+        if (part.inlineData?.data) {
+            console.log("GEMINI AUDIO RECEIVED");
+            playGeminiAudio(part.inlineData.data);
+        }
+    }
+
+    if (serverContent.turnComplete) {
+        updateVoiceModeStatus("Listening... Speak naturally.");
+    }
+}
+
+// Play Gemini's 24 kHz PCM audio.
+function playGeminiAudio(base64Audio) {
+    if (!realtimeAudioContext || !realtimeVoiceActive) return;
+
+    const binary = atob(base64Audio);
+    const bytes = new Uint8Array(binary.length);
+
+    for (let i = 0; i < binary.length; i++) {
+        bytes[i] = binary.charCodeAt(i);
+    }
+
+    const sampleCount = Math.floor(bytes.length / 2);
+
+    if (!sampleCount) return;
+
+    const pcm = new Int16Array(
+        bytes.buffer,
+        bytes.byteOffset,
+        sampleCount
+    );
+
+    const audioBuffer =
+        realtimeAudioContext.createBuffer(
+            1,
+            sampleCount,
+            24000
+        );
+
+    const channel = audioBuffer.getChannelData(0);
+
+    for (let i = 0; i < sampleCount; i++) {
+        channel[i] = pcm[i] / 32768;
+    }
+
+    const source = realtimeAudioContext.createBufferSource();
+
+    source.buffer = audioBuffer;
+    source.connect(realtimeAudioContext.destination);
+
+    realtimeAudioNodes.add(source);
+
+    const startTime = Math.max(
+        realtimeAudioContext.currentTime,
+        realtimePlaybackTime
+    );
+
+    source.start(startTime);
+
+    realtimePlaybackTime = startTime + audioBuffer.duration;
+
+    source.onended = () => {
+        realtimeAudioNodes.delete(source);
+    };
+}
+
+
+// Stop currently scheduled Gemini audio.
+function stopGeminiPlayback() {
+    realtimeAudioNodes.forEach(node => {
+        try {
+            node.stop();
+        } catch (error) {
+            // Node may already have stopped.
+        }
+    });
+
+    realtimeAudioNodes.clear();
+
+    if (realtimeAudioContext) {
+        realtimePlaybackTime = realtimeAudioContext.currentTime;
+    }
+}
+
+
+// Close Voice Mode completely.
+function stopRealtimeVoice() {
+    realtimeVoiceActive = false;
+    realtimeSetupReady = false;
+
+    if (realtimeSetupRejecter) {
+        realtimeSetupRejecter(
+            new Error("Voice Mode was closed.")
+        );
+
+        realtimeSetupRejecter = null;
+        realtimeSetupResolver = null;
+    }
+
+    // Stop microphone processing.
+    if (realtimeAudioProcessor) {
+        realtimeAudioProcessor.disconnect();
+        realtimeAudioProcessor.onaudioprocess = null;
+        realtimeAudioProcessor = null;
+    }
+
+    if (realtimeMicrophoneSource) {
+        realtimeMicrophoneSource.disconnect();
+        realtimeMicrophoneSource = null;
+    }
+
+    if (realtimeMuteGain) {
+        realtimeMuteGain.disconnect();
+        realtimeMuteGain = null;
+    }
+
+    if (realtimeMicrophoneStream) {
+        realtimeMicrophoneStream.getTracks().forEach(track => {
+            track.stop();
         });
 
-        realtimePeerConnection.close();
-        realtimePeerConnection = null;
+        realtimeMicrophoneStream = null;
     }
 
-    if (realtimeAudioElement) {
-        realtimeAudioElement.pause();
-        realtimeAudioElement.srcObject = null;
-        realtimeAudioElement.remove();
-        realtimeAudioElement = null;
+    // Stop Gemini audio playback.
+    stopGeminiPlayback();
+
+    if (realtimeAudioContext) {
+        realtimeAudioContext.close().catch(console.error);
+        realtimeAudioContext = null;
     }
 
-    realtimeVoiceActive = false;
+    // Close the WebSocket connection.
+    if (realtimeSocket) {
+        const socket = realtimeSocket;
+        realtimeSocket = null;
 
+        if (
+            socket.readyState === WebSocket.OPEN ||
+            socket.readyState === WebSocket.CONNECTING
+        ) {
+            socket.close();
+        }
+    }
+
+    // Reset the interface.
     const button = document.getElementById("voiceModeButton");
 
     if (button) {
@@ -1641,7 +2039,20 @@ function stopRealtimeVoice() {
         button.textContent = "🎙️ Voice Mode";
         button.title = "Start Voice Mode";
     }
+
+    const orb = document.getElementById("voiceOrb");
+
+    if (orb) {
+        orb.classList.remove("voice-active");
+    }
+
+    showVoiceMode(false);
+
+    updateVoiceModeStatus("Voice Mode closed.");
+
+    console.log("Gemini Live Voice Mode stopped.");
 }
+
 document.addEventListener("DOMContentLoaded", () => {
     const overlay = document.getElementById("sidebarOverlay");
 

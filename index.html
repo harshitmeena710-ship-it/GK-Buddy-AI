@@ -129,16 +129,26 @@
 
 
                
-                <div class="header-buttons">
+             
+<div class="header-buttons">
 
-                    <button
-                        type="button"
-                        onclick="toggleDarkMode()"
-                        title="Dark Mode">
-                        🌙
-                    </button>
+    <button
+        type="button"
+        onclick="toggleDarkMode()"
+        title="Dark Mode">
+        🌙
+    </button>
 
-                </div>
+    <button
+        type="button"
+        id="voiceModeButton"
+        onclick="toggleRealtimeVoice()"
+        title="Start Voice Mode">
+        🎧 Voice Mode
+    </button>
+
+</div>
+
             </header>
 
             <div id="chatBox" class="chat-box">
@@ -300,6 +310,44 @@
     <button type="button" onclick="document.getElementById('imageInput').click()">📷</button>
     <button type="button" onclick="sendQuestion()">Send 🚀</button>
 </div>
+
+<!-- ZORVEXA AI GEMINI LIVE VOICE MODE -->
+<div
+    id="voiceModeOverlay"
+    class="voice-mode-overlay"
+    aria-hidden="true"
+    style="display:none;"
+>
+    <div class="voice-mode-panel">
+
+        <button
+            type="button"
+            id="closeVoiceMode"
+            class="voice-close-button"
+            onclick="stopRealtimeVoice()"
+            aria-label="Close Voice Mode"
+            title="Close Voice Mode"
+        >✕</button>
+
+        <div class="voice-mode-brand">ZORVEXA AI</div>
+
+        <div class="voice-orb" id="voiceOrb">
+            <div class="voice-orb-inner"></div>
+        </div>
+
+        <h2>Voice Mode</h2>
+
+        <p id="voiceModeStatus">
+            Connecting to Gemini Live...
+        </p>
+
+        <div class="voice-mode-caption">
+            Speak naturally. I'm listening.
+        </div>
+
+    </div>
+</div>
+
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="script.js"></script>
 </body>
